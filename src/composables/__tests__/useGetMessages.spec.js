@@ -53,6 +53,7 @@ describe('useGetMessagesProvider', () => {
 	let chatStore
 	let EventBus
 	let useGetMessagesProvider
+	let conversation
 
 	beforeEach(async () => {
 		vi.useFakeTimers()
@@ -65,7 +66,7 @@ describe('useGetMessagesProvider', () => {
 		setActivePinia(createPinia())
 		chatStore = useChatStore()
 
-		const conversation = { token: TOKEN, lastReadMessage: 41, lastMessage: generateMessage(41) }
+		conversation = { token: TOKEN, lastReadMessage: 41, lastMessage: generateMessage(41) }
 		dispatch = vi.fn()
 		mockStore.current = {
 			getters: {
@@ -82,6 +83,20 @@ describe('useGetMessagesProvider', () => {
 		vi.useRealTimers()
 	})
 
+	/**
+	 * Mount a component providing the composable and wait for the initial context
+	 */
+	async function mountProvider() {
+		const wrapper = mount(defineComponent({
+			setup() {
+				useGetMessagesProvider()
+				return () => null
+			},
+		}))
+		await flushPromises()
+		return wrapper
+	}
+
 	test.each([
 		['HTTP 503', { response: { status: 503 } }],
 		['network error', { code: 'ERR_NETWORK' }],
@@ -90,15 +105,12 @@ describe('useGetMessagesProvider', () => {
 			if (action === 'pollNewMessages') {
 				throw error
 			}
+			if (action === 'fetchMessages') {
+				return { data: { ocs: { data: [generateMessage(42), generateMessage(43)] } } }
+			}
 		})
 
-		const wrapper = mount(defineComponent({
-			setup() {
-				useGetMessagesProvider()
-				return () => null
-			},
-		}))
-		await flushPromises()
+		const wrapper = await mountProvider()
 		expect(chatStore.getLastKnownId(TOKEN)).toBe(41)
 
 		// Signaling confirms chat-relay support, the first poll fails
@@ -118,6 +130,30 @@ describe('useGetMessagesProvider', () => {
 			lastKnownMessageId: 41,
 			lookIntoFuture: CHAT.FETCH_NEW,
 		}))
+		expect(chatStore.getLastServerResponseId(TOKEN)).toBe(43)
+
+		wrapper.unmount()
+	})
+
+	test('failed chat-relay poll in an empty chat does not pin polling to message id 0', async () => {
+		conversation = { token: TOKEN, lastReadMessage: 0 }
+		// The store action returns nothing without a message id to poll from
+		dispatch.mockResolvedValue(undefined)
+
+		const wrapper = await mountProvider()
+		expect(chatStore.getLastKnownId(TOKEN)).toBe(0)
+
+		EventBus.emit('signaling-supported-features', ['chat-relay'])
+		await flushPromises()
+		expect(dispatch).toHaveBeenCalledWith('pollNewMessages', expect.objectContaining({ lastKnownMessageId: 0 }))
+		expect(chatStore.getLastServerResponseId(TOKEN)).toBeUndefined()
+
+		// First message arrives over chat-relay, a later poll starts from it
+		EventBus.emit('signaling-message-received', { token: TOKEN, message: generateMessage(1) })
+		dispatch.mockClear()
+		EventBus.emit('should-refresh-chat-messages')
+		await flushPromises()
+		expect(dispatch).toHaveBeenCalledWith('pollNewMessages', expect.objectContaining({ lastKnownMessageId: 1 }))
 
 		wrapper.unmount()
 	})
