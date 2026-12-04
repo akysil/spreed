@@ -570,6 +570,8 @@ export function useGetMessagesProvider() {
 
 			clearTimeout(pollingTimeout)
 			if (chatRelaySupported) {
+				// Fallback polling should retry from the same message id, as newer messages from chat-relay can mask missed ones
+				chatStore.setLastServerResponseId(token, lastKnownMessageId)
 				restartFallbackPollNewMessages()
 				return
 			}
